@@ -2588,7 +2588,10 @@ fn gif_grid(
 					egui::Vec2::splat(26.0),
 				);
 				let favorite = state.is_gif_favorite(gif);
-				let lifted = response.hovered() || response.has_focus();
+				// Over the star the tile is covered and stops counting as hovered; the rect check
+				// keeps the star up so the click toggles it instead of sending the GIF.
+				let lifted =
+					response.hovered() || response.has_focus() || ui.rect_contains_pointer(rect);
 				let star = if lifted || favorite {
 					Some(ui.interact(
 						star_rect,
@@ -3392,6 +3395,96 @@ mod tests {
 		state.generation += 1;
 		picker.sync(&state, Some(channel));
 		assert!(picker.stickers.query.is_empty());
+	}
+
+	#[test]
+	fn a_searched_gif_can_be_starred_with_the_pointer() {
+		let ctx = egui::Context::default();
+		crate::emoji::install(&ctx).unwrap();
+		// Records widget labels so the test can find the first result tile.
+		ctx.global_style_mut(|style| style.debug.show_interactive_widgets = true);
+		let mut state = test_support::demo_state();
+		let channel = state.selected.unwrap();
+		state.gifs.view = Some(client_core::gifs::View {
+			query: Some("cat".into()),
+			request: 0,
+			loading: false,
+			error: None,
+			page: Some(test_support::gif_page(Some("cat"))),
+		});
+		let first = state
+			.gifs
+			.view
+			.as_ref()
+			.unwrap()
+			.page
+			.as_ref()
+			.unwrap()
+			.gifs[0]
+			.clone();
+		let mut picker = Picker {
+			open: true,
+			channel: Some(channel),
+			generation: state.generation,
+			tab: Tab::Gifs,
+			gif_query: "cat".into(),
+			..Picker::default()
+		};
+		let mut avatars = Avatars::default();
+		let mut frame = |picker: &mut Picker, state: &mut State, events: Vec<egui::Event>| {
+			ctx.run_ui(
+				egui::RawInput {
+					screen_rect: Some(egui::Rect::from_min_size(
+						egui::Pos2::ZERO,
+						egui::vec2(900.0, 700.0),
+					)),
+					events,
+					..Default::default()
+				},
+				|ui| {
+					picker.show(ui, state, channel, &mut avatars, &mut Vec::new());
+				},
+			)
+			.drop_without_applying_deltas();
+		};
+		let tile = |label: &str| {
+			ctx.viewport(|v| {
+				v.prev_pass.widgets.layers().find_map(|(_, rects)| {
+					rects.iter().find_map(|rect| {
+						v.prev_pass
+							.widgets
+							.info(rect.id)
+							.filter(|info| info.label.as_deref() == Some(label))
+							.map(|_| rect.rect)
+					})
+				})
+			})
+		};
+		frame(&mut picker, &mut state, vec![]);
+		let request = state.gifs.sync_pending.unwrap();
+		state.apply_gif_favorites(request, Ok(Vec::new()));
+		frame(&mut picker, &mut state, vec![]);
+		let label = format!("Send GIF: {}", first.title);
+		let rect = tile(&label).expect("first search result is on screen");
+		let star = egui::pos2(rect.right() - 19.0, rect.top() + 19.0);
+		for pos in [rect.center(), rect.center(), star, star, star] {
+			frame(
+				&mut picker,
+				&mut state,
+				vec![egui::Event::PointerMoved(pos)],
+			);
+		}
+		let button = |pressed| egui::Event::PointerButton {
+			pos: star,
+			button: egui::PointerButton::Primary,
+			pressed,
+			modifiers: egui::Modifiers::NONE,
+		};
+		frame(&mut picker, &mut state, vec![button(true)]);
+		frame(&mut picker, &mut state, vec![button(false)]);
+		frame(&mut picker, &mut state, vec![]);
+		assert!(state.is_gif_favorite(&first));
+		assert!(picker.open);
 	}
 
 	#[test]
